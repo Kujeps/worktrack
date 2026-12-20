@@ -220,38 +220,45 @@ def _daterange(start: date, end: date):
         current += timedelta(days=1)
 
 
+def next_work_day(day: date, days_off: set[int]) -> date:
+    current = day
+    while current.weekday() in days_off:
+        current += timedelta(days=1)
+    return current
+
+
 def build_schedule(order: dict) -> list[tuple[str, float]]:
     days_off = set(json.loads(order["days_off"]) if isinstance(order["days_off"], str) else (order.get("days_off") or [6]))
-    start = parse_date(order.get("start_date")) or today()
-    due = parse_date(order.get("due_date")) or start
-    if due < start:
-        due = start
+    start = next_work_day(parse_date(order.get("start_date")) or today(), days_off)
     total = money(order.get("quantity_total"))
     quota = money(order.get("daily_quota"))
+    spread = quota > 0 and total > quota
+    due = parse_date(order.get("due_date") or None) or start
+    if due < start:
+        due = start
     work_days = [d for d in _daterange(start, due) if d.weekday() not in days_off]
     if not work_days:
         work_days = [start]
-    if order.get("same_day") or total <= 0:
+    if (order.get("same_day") and not spread) or total <= 0:
         qty = total if total > 0 else 1
         return [(work_days[0].isoformat(), qty)]
     if quota <= 0:
-        quota = money(total / len(work_days)) or total
+        quota = money(total / max(len(work_days), 1)) or total
+    explicit_due = parse_date(order.get("due_date") or None)
     plan = []
     left = total
-    for i, day in enumerate(work_days):
-        if left <= 0:
-            break
-        take = left if i == len(work_days) - 1 else min(quota, left)
-        plan.append((day.isoformat(), take))
-        left = money(left - take)
-    if left > 0:
-        last_day = parse_date(plan[-1][0]) + timedelta(days=1) if plan else start
-        while left > 0:
-            if last_day.weekday() not in days_off:
-                take = min(quota or left, left)
-                plan.append((last_day.isoformat(), take))
-                left = money(left - take)
-            last_day += timedelta(days=1)
+    day = start
+    guard = 0
+    while left > 0 and guard < 400:
+        guard += 1
+        if day.weekday() not in days_off:
+            last_allowed = explicit_due is not None and day >= explicit_due
+            take = left if last_allowed else min(quota, left)
+            plan.append((day.isoformat(), take))
+            left = money(left - take)
+            if last_allowed:
+                break
+        day += timedelta(days=1)
     return plan
 
 
@@ -291,14 +298,17 @@ def add_order(data: dict) -> dict:
     days_off = data.get("days_off")
     if days_off is None:
         days_off = settings["days_off"]
-    start = data.get("start_date") or today().isoformat()
-    same_day = 1 if data.get("same_day", True) else 0
-    due = data.get("due_date") or start
+    days_off_set = set(days_off or [6])
+    start_day = next_work_day(parse_date(data.get("start_date")) or today(), days_off_set)
+    start = start_day.isoformat()
     qty = money(data.get("quantity_total"))
     quota = money(data.get("daily_quota"))
+    same_day = 1 if data.get("same_day", True) else 0
+    if quota > 0 and qty > quota:
+        same_day = 0
+    due = data.get("due_date") or start
     if not data.get("due_date") and not same_day and qty > 0 and quota > 0:
         need = int((qty + quota - 1) // quota)
-        days_off = set(days_off or [6])
         cursor = parse_date(start) or today()
         counted = 0
         while counted < need:

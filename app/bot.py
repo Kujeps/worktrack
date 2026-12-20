@@ -17,7 +17,7 @@ from aiogram.types import (
 from app.config import ADMIN_ID, BOT_TOKEN, TELEGRAM_PROXY, WEBAPP_URL
 from app.db import pop_draft, save_draft
 from app.services.ai import parse_user_input
-from app.services.ledger import apply_ai_draft, dashboard
+from app.services.ledger import apply_ai_draft, build_schedule, dashboard
 from app.services.reminders import due_reminders, mark_reminder_sent, render_reminder
 
 def _make_bot() -> Bot | None:
@@ -99,6 +99,11 @@ def format_draft(parsed: dict) -> str:
             )
         elif order.get("daily_quota"):
             lines.append(f"В день: {order.get('daily_quota')} {order.get('unit') or ''}. Общий объём не указан.".rstrip())
+        if order.get("quantity_total") and order.get("daily_quota") and float(order["quantity_total"]) > float(order["daily_quota"]):
+            plan = build_schedule(order)
+            lines.append("Распределение по дням:")
+            for day, qty in plan:
+                lines.append(f"• {day}: {qty:g} {order.get('unit') or ''}".rstrip())
     expense = parsed.get("expense")
     if expense:
         lines.append(
