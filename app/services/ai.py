@@ -1,6 +1,7 @@
 import base64
 import json
 import re
+from datetime import date
 from typing import Any
 
 import httpx
@@ -88,11 +89,53 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 - Оплата и цена работы — разные вещи. «Скинул 200 рублей» значит только payment.amount=200. price_amount ставь 0, если пользователь прямо не назвал цену работы.
 - «По 20 в день» значит только daily_quota=20. quantity_total ставь 0, если пользователь не назвал общий объём.
 - Если названы и общий объём, и норма в день, например «2500 инвайта по 300 в день», same_day=false: работу нужно распределить по дням.
+- Если пользователь назвал дату начала, start_date — именно эта дата. Не переноси её, даже если это воскресенье.
+- «С 20 числа» или «начиная с двадцатого» значит start_date текущего месяца, если эта дата ещё не прошла, иначе следующего месяца.
 - Нельзя делить оплату на дневную норму и получать из этого объём или цену. 200 / 20 не равно 10 человек.
 - Нельзя считать цену работы из объёма и дневной нормы.
 - Имя клиента выбирай только из списка известных клиентов. Бери самое похожее имя, не переводи его и не заменяй другим словом.
 - Если похожего клиента нет, оставь услышанное имя как есть.
 """
+
+
+_DAY_WORDS = {
+    "первого": 1, "второго": 2, "третьего": 3, "четвёртого": 4, "четвертого": 4,
+    "пятого": 5, "шестого": 6, "седьмого": 7, "восьмого": 8, "девятого": 9,
+    "десятого": 10, "одиннадцатого": 11, "двенадцатого": 12, "тринадцатого": 13,
+    "четырнадцатого": 14, "пятнадцатого": 15, "шестнадцатого": 16, "семнадцатого": 17,
+    "восемнадцатого": 18, "девятнадцатого": 19, "двадцатого": 20, "двадцать первого": 21,
+    "двадцать второго": 22, "двадцать третьего": 23, "двадцать четвёртого": 24,
+    "двадцать четвертого": 24, "двадцать пятого": 25, "двадцать шестого": 26,
+    "двадцать седьмого": 27, "двадцать восьмого": 28, "двадцать девятого": 29,
+    "тридцатого": 30, "тридцать первого": 31,
+}
+
+
+def infer_start_date(text: str) -> str | None:
+    raw = (text or "").lower().replace("ё", "е")
+    day = None
+    match = re.search(r"(?:начиная\s+с|со?\s+)\s*(\d{1,2})(?:\s*числа)?", raw)
+    if match:
+        day = int(match.group(1))
+    else:
+        for word, value in sorted(_DAY_WORDS.items(), key=lambda item: len(item[0]), reverse=True):
+            if re.search(rf"(?:начиная\s+с|с)\s+{word}", raw):
+                day = value
+                break
+    if not day or day < 1 or day > 31:
+        return None
+    base = today()
+    month = base.month
+    year = base.year
+    if day < base.day:
+        month += 1
+        if month == 13:
+            month = 1
+            year += 1
+    try:
+        return date(year, month, day).isoformat()
+    except ValueError:
+        return None
 
 
 def _numbers_in(text: str) -> set[float]:
@@ -143,6 +186,9 @@ def sanitize_parsed(parsed: dict, source_text: str = "") -> dict:
                 price = 0
         if total and daily and paid and abs(total - (paid / daily)) < 0.001 and total not in numbers:
             order["quantity_total"] = 0
+        inferred = infer_start_date(transcript)
+        if inferred:
+            order["start_date"] = inferred
 
     parsed["transcript"] = transcript
     from app.services.ledger import match_client

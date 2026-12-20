@@ -359,16 +359,27 @@ def next_work_day(day: date, days_off: set[int]) -> date:
     return current
 
 
+def resolve_start(start_date: str | None, days_off: set[int]) -> date:
+    explicit = parse_date(start_date)
+    if explicit:
+        return explicit
+    return next_work_day(today(), days_off)
+
+
+def is_schedule_day(day: date, start: date, days_off: set[int]) -> bool:
+    return day == start or day.weekday() not in days_off
+
+
 def build_schedule(order: dict) -> list[tuple[str, float]]:
     days_off = set(json.loads(order["days_off"]) if isinstance(order["days_off"], str) else (order.get("days_off") or [6]))
-    start = next_work_day(parse_date(order.get("start_date")) or today(), days_off)
+    start = resolve_start(order.get("start_date"), days_off)
     total = money(order.get("quantity_total"))
     quota = money(order.get("daily_quota"))
     spread = quota > 0 and total > quota
     due = parse_date(order.get("due_date") or None) or start
     if due < start:
         due = start
-    work_days = [d for d in _daterange(start, due) if d.weekday() not in days_off]
+    work_days = [d for d in _daterange(start, due) if is_schedule_day(d, start, days_off)]
     if not work_days:
         work_days = [start]
     if (order.get("same_day") and not spread) or total <= 0:
@@ -383,7 +394,7 @@ def build_schedule(order: dict) -> list[tuple[str, float]]:
     guard = 0
     while left > 0 and guard < 400:
         guard += 1
-        if day.weekday() not in days_off:
+        if is_schedule_day(day, start, days_off):
             last_allowed = explicit_due is not None and day >= explicit_due
             take = left if last_allowed else min(quota, left)
             plan.append((day.isoformat(), take))
@@ -431,7 +442,7 @@ def add_order(data: dict) -> dict:
     if days_off is None:
         days_off = settings["days_off"]
     days_off_set = set(days_off or [6])
-    start_day = next_work_day(parse_date(data.get("start_date")) or today(), days_off_set)
+    start_day = resolve_start(data.get("start_date"), days_off_set)
     start = start_day.isoformat()
     qty = money(data.get("quantity_total"))
     quota = money(data.get("daily_quota"))
@@ -444,7 +455,7 @@ def add_order(data: dict) -> dict:
         cursor = parse_date(start) or today()
         counted = 0
         while counted < need:
-            if cursor.weekday() not in days_off:
+            if is_schedule_day(cursor, start_day, days_off_set):
                 counted += 1
                 due = cursor.isoformat()
             cursor += timedelta(days=1)
@@ -573,11 +584,12 @@ def update_order(order_id: int, data: dict) -> dict:
         due = data.get("due_date") or current["due_date"]
         if "due_date" not in data and not same_day and qty > 0 and quota > 0:
             need = int((qty + quota - 1) // quota)
-            cursor = parse_date(start) or today()
+            start_day = parse_date(start) or today()
+            cursor = start_day
             counted = 0
             days_off_set = set(days_off or [6])
             while counted < need:
-                if cursor.weekday() not in days_off_set:
+                if is_schedule_day(cursor, start_day, days_off_set):
                     counted += 1
                     due = cursor.isoformat()
                 cursor += timedelta(days=1)
@@ -652,8 +664,8 @@ def recompute_carry(conn, order_id: int) -> None:
     guard = 0
     while guard < 500:
         guard += 1
-        if day.weekday() not in days_off:
-            iso = day.isoformat()
+        iso = day.isoformat()
+        if is_schedule_day(day, start, days_off) or iso in existing:
             item = existing.get(iso)
             if item is None and carry > 1e-9:
                 conn.execute(

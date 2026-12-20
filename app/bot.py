@@ -113,6 +113,8 @@ def format_draft(parsed: dict) -> str:
             lines.append(f"Цена работы: {order.get('price_amount')} {order.get('price_currency') or ''}".rstrip())
         else:
             lines.append("Цена работы не указана.")
+        if order.get("start_date"):
+            lines.append(f"Старт: {order.get('start_date')}")
         if order.get("quantity_total"):
             lines.append(
                 f"Объём: {order.get('quantity_total')} {order.get('unit') or ''}, в день {order.get('daily_quota') or '—'}".rstrip()
