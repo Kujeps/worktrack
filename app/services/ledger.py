@@ -215,6 +215,38 @@ def payment_view(conn, payment_id: int) -> dict:
     return item
 
 
+def update_payment(payment_id: int, data: dict) -> dict:
+    amount = money(data.get("amount"))
+    if amount <= 0:
+        raise ValueError("Сумма оплаты должна быть больше нуля")
+    work, life, wants = allocation_split(amount)
+    with db() as conn:
+        current = row(conn.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)))
+        if not current:
+            raise ValueError("Оплата не найдена")
+        conn.execute(
+            """UPDATE payments SET client_id=?, order_id=?, amount=?, currency=?, purpose=?, is_prepay=?,
+               paid_at=?, note=?, alloc_work=?, alloc_life=?, alloc_wants=? WHERE id=?""",
+            (
+                data.get("client_id", current["client_id"]),
+                data.get("order_id", current["order_id"]),
+                amount,
+                str(data.get("currency") or current["currency"]).upper(),
+                (data.get("purpose") if data.get("purpose") is not None else current["purpose"]) or "",
+                1 if data.get("is_prepay", current["is_prepay"]) else 0,
+                data.get("paid_at") or current["paid_at"],
+                (data.get("note") if data.get("note") is not None else current["note"]) or "",
+                work, life, wants, payment_id,
+            ),
+        )
+        return payment_view(conn, payment_id)
+
+
+def delete_payment(payment_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
+
+
 def list_payments(limit: int = 100) -> list[dict]:
     with db() as conn:
         return rows(conn.execute(
@@ -250,6 +282,37 @@ def add_expense(data: dict) -> dict:
         )
         eid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         return row(conn.execute("SELECT * FROM expenses WHERE id = ?", (eid,)))
+
+
+def update_expense(expense_id: int, data: dict) -> dict:
+    amount = money(data.get("amount"))
+    if amount <= 0:
+        raise ValueError("Сумма траты должна быть больше нуля")
+    envelope = data.get("envelope") or "life"
+    if envelope not in {"work", "life", "wants"}:
+        raise ValueError("Конверт должен быть work, life или wants")
+    with db() as conn:
+        current = row(conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)))
+        if not current:
+            raise ValueError("Трата не найдена")
+        conn.execute(
+            """UPDATE expenses SET envelope=?, amount=?, currency=?, category=?, note=?, spent_at=? WHERE id=?""",
+            (
+                envelope,
+                amount,
+                str(data.get("currency") or current["currency"]).upper(),
+                (data.get("category") if data.get("category") is not None else current["category"]) or "",
+                (data.get("note") if data.get("note") is not None else current["note"]) or "",
+                data.get("spent_at") or current["spent_at"],
+                expense_id,
+            ),
+        )
+        return row(conn.execute("SELECT * FROM expenses WHERE id = ?", (expense_id,)))
+
+
+def delete_expense(expense_id: int) -> None:
+    with db() as conn:
+        conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
 
 
 def list_expenses(limit: int = 100) -> list[dict]:
@@ -385,6 +448,7 @@ def add_order(data: dict) -> dict:
         )
         oid = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
         refresh_order_schedule(conn, oid)
+        recompute_carry(conn, oid)
         if data.get("payment_id"):
             conn.execute("UPDATE payments SET order_id = ? WHERE id = ?", (oid, int(data["payment_id"])))
         return order_view(conn, oid)
@@ -401,7 +465,10 @@ def order_view(conn, order_id: int) -> dict:
     ))
     if not order:
         return None
-    order["days"] = rows(conn.execute("SELECT * FROM order_days WHERE order_id = ? ORDER BY day", (order_id,)))
+    order["days"] = [_with_effective_plan(item) for item in rows(conn.execute(
+        "SELECT * FROM order_days WHERE order_id = ? ORDER BY day",
+        (order_id,),
+    ))]
     paid = row(conn.execute(
         "SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE order_id = ?",
         (order_id,),
@@ -414,11 +481,13 @@ def order_view(conn, order_id: int) -> dict:
 
 def get_order(order_id: int) -> dict | None:
     with db() as conn:
+        recompute_carry(conn, order_id)
         return order_view(conn, order_id)
 
 
 def list_orders(status: str | None = None) -> list[dict]:
     with db() as conn:
+        sync_carry(conn)
         if status:
             items = rows(conn.execute("SELECT id FROM orders WHERE status = ? ORDER BY id DESC", (status,)))
         else:
@@ -440,7 +509,8 @@ def mark_progress(order_id: int, day: str | None = None, done_qty: float | None 
                 (order_id, day, planned),
             )
             item = row(conn.execute("SELECT * FROM order_days WHERE order_id = ? AND day = ?", (order_id, day)))
-        qty = money(item["planned_qty"] if done_qty is None else done_qty)
+        planned = money(item["planned_qty"]) + money(item.get("carried_in"))
+        qty = money(planned if done_qty is None else done_qty)
         conn.execute(
             "UPDATE order_days SET done_qty = ?, note = ? WHERE id = ?",
             (qty, note, item["id"]),
@@ -458,7 +528,63 @@ def mark_progress(order_id: int, day: str | None = None, done_qty: float | None 
             "UPDATE orders SET quantity_done = ?, status = ? WHERE id = ?",
             (money(total_done), status, order_id),
         )
+        recompute_carry(conn, order_id)
         return order_view(conn, order_id)
+
+
+def update_order(order_id: int, data: dict) -> dict:
+    with db() as conn:
+        current = row(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)))
+        if not current:
+            raise ValueError("Заказ не найден")
+        title = (data.get("title") or current["title"]).strip()
+        qty = money(data.get("quantity_total", current["quantity_total"]))
+        quota = money(data.get("daily_quota", current["daily_quota"]))
+        same_day = 0 if quota > 0 and qty > quota else int(data.get("same_day", current["same_day"]))
+        days_off = data.get("days_off")
+        if days_off is None:
+            days_off = json.loads(current["days_off"] or "[6]")
+        start = data.get("start_date") or current["start_date"]
+        due = data.get("due_date") or current["due_date"]
+        if "due_date" not in data and not same_day and qty > 0 and quota > 0:
+            need = int((qty + quota - 1) // quota)
+            cursor = parse_date(start) or today()
+            counted = 0
+            days_off_set = set(days_off or [6])
+            while counted < need:
+                if cursor.weekday() not in days_off_set:
+                    counted += 1
+                    due = cursor.isoformat()
+                cursor += timedelta(days=1)
+        conn.execute(
+            """UPDATE orders SET client_id=?, category_id=?, title=?, details=?, price_amount=?, price_currency=?,
+               quantity_total=?, daily_quota=?, unit=?, start_date=?, due_date=?, same_day=?, days_off=? WHERE id=?""",
+            (
+                data.get("client_id", current["client_id"]),
+                data.get("category_id", current["category_id"]),
+                title,
+                data.get("details") if data.get("details") is not None else current["details"],
+                money(data.get("price_amount", current["price_amount"])),
+                str(data.get("price_currency") or current["price_currency"]).upper(),
+                qty,
+                quota,
+                data.get("unit") if data.get("unit") is not None else current["unit"],
+                start,
+                due,
+                same_day,
+                json.dumps(days_off),
+                order_id,
+            ),
+        )
+        refresh_order_schedule(conn, order_id)
+        recompute_carry(conn, order_id)
+        return order_view(conn, order_id)
+
+
+def delete_order(order_id: int) -> None:
+    with db() as conn:
+        conn.execute("UPDATE payments SET order_id = NULL WHERE order_id = ?", (order_id,))
+        conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
 
 
 def set_order_status(order_id: int, status: str) -> dict:
@@ -467,8 +593,82 @@ def set_order_status(order_id: int, status: str) -> dict:
         return order_view(conn, order_id)
 
 
+def _with_effective_plan(item: dict) -> dict:
+    item = dict(item)
+    item["base_planned"] = money(item.get("planned_qty"))
+    item["carried_in"] = money(item.get("carried_in"))
+    item["planned_qty"] = money(item["base_planned"] + item["carried_in"])
+    return item
+
+
+def sync_carry(conn) -> None:
+    for item in rows(conn.execute("SELECT id FROM orders WHERE status != 'cancelled'")):
+        recompute_carry(conn, item["id"])
+
+
+def recompute_carry(conn, order_id: int) -> None:
+    order = row(conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)))
+    if not order or order["status"] == "cancelled":
+        return
+    cols = {item[1] for item in conn.execute("PRAGMA table_info(order_days)").fetchall()}
+    if "carried_in" not in cols:
+        return
+    days_off = set(json.loads(order["days_off"] or "[6]"))
+    existing = {
+        item["day"]: item
+        for item in rows(conn.execute("SELECT * FROM order_days WHERE order_id = ?", (order_id,)))
+    }
+    if not existing:
+        return
+    start = parse_date(order.get("start_date")) or parse_date(min(existing))
+    horizon = max(parse_date(max(existing)), today())
+    carry = 0.0
+    day = start
+    guard = 0
+    while guard < 500:
+        guard += 1
+        if day.weekday() not in days_off:
+            iso = day.isoformat()
+            item = existing.get(iso)
+            if item is None and carry > 1e-9:
+                conn.execute(
+                    """INSERT INTO order_days(order_id, day, planned_qty, done_qty, carried_in, note)
+                       VALUES (?, ?, 0, 0, 0, '')""",
+                    (order_id, iso),
+                )
+                item = row(conn.execute(
+                    "SELECT * FROM order_days WHERE order_id = ? AND day = ?",
+                    (order_id, iso),
+                ))
+                existing[iso] = item
+            if item is not None:
+                base = money(item["planned_qty"])
+                applied = carry
+                if base + applied < 0:
+                    applied = -base
+                conn.execute(
+                    "UPDATE order_days SET carried_in = ? WHERE id = ?",
+                    (money(applied), item["id"]),
+                )
+                effective = money(base + applied)
+                done = money(item["done_qty"])
+                if day < today() or done > 0:
+                    carry = money(effective - done)
+                else:
+                    carry = 0
+            elif day > horizon and carry <= 1e-9:
+                break
+        day += timedelta(days=1)
+        if day > horizon and carry <= 1e-9:
+            break
+    for item in rows(conn.execute("SELECT * FROM order_days WHERE order_id = ?", (order_id,))):
+        if money(item["planned_qty"]) == 0 and money(item["done_qty"]) == 0 and money(item["carried_in"]) == 0:
+            conn.execute("DELETE FROM order_days WHERE id = ?", (item["id"],))
+
+
 def calendar_range(start: str, end: str) -> list[dict]:
     with db() as conn:
+        sync_carry(conn)
         items = rows(conn.execute(
             """SELECT d.*, o.title, o.unit, o.status, o.work_type, c.name AS client_name
                FROM order_days d
@@ -478,7 +678,7 @@ def calendar_range(start: str, end: str) -> list[dict]:
                ORDER BY d.day, o.id""",
             (start, end),
         ))
-        return items
+        return [_with_effective_plan(item) for item in items]
 
 
 def today_tasks(day: str | None = None) -> list[dict]:

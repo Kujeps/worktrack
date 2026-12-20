@@ -112,6 +112,9 @@ label { display: block; color: var(--muted); font-size: 13px; }
 .cal .day.off { color: #9aabba; }
 .cal .day.sel { background: var(--accent); color: #ffffff; }
 .list-item { padding: 10px 0; border-bottom: 1px solid var(--line); }
+.list-btn { width: 100%; text-align: left; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding: 10px 0; }
+#days-off label { display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; color: var(--text); }
+#days-off input { width: auto; margin: 0; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .toast {
   position: fixed;

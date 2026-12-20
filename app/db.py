@@ -171,6 +171,9 @@ DEFAULTS = {
 def init_db() -> None:
     with db() as conn:
         conn.executescript(SCHEMA)
+        day_cols = {item[1] for item in conn.execute("PRAGMA table_info(order_days)").fetchall()}
+        if "carried_in" not in day_cols:
+            conn.execute("ALTER TABLE order_days ADD COLUMN carried_in REAL NOT NULL DEFAULT 0")
         for key, value in DEFAULTS.items():
             conn.execute(
                 "INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",

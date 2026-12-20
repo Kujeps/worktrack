@@ -19,6 +19,9 @@ from app.services.ledger import (
     apply_ai_draft,
     calendar_range,
     dashboard,
+    delete_expense,
+    delete_order,
+    delete_payment,
     get_client,
     get_order,
     list_categories,
@@ -29,6 +32,9 @@ from app.services.ledger import (
     list_payments,
     mark_progress,
     set_order_status,
+    update_expense,
+    update_order,
+    update_payment,
     upsert_client,
 )
 from app.timeutil import today
@@ -171,6 +177,20 @@ async def api_add_payment(payload: PaymentIn, _=Depends(require_admin)):
         raise HTTPException(400, str(exc))
 
 
+@app.post("/api/payments/{payment_id}")
+async def api_update_payment(payment_id: int, payload: PaymentIn, _=Depends(require_admin)):
+    try:
+        return update_payment(payment_id, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/payments/{payment_id}")
+async def api_delete_payment(payment_id: int, _=Depends(require_admin)):
+    delete_payment(payment_id)
+    return {"ok": True}
+
+
 @app.get("/api/expenses")
 async def api_expenses(_=Depends(require_admin)):
     return list_expenses()
@@ -182,6 +202,20 @@ async def api_add_expense(payload: ExpenseIn, _=Depends(require_admin)):
         return add_expense(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@app.post("/api/expenses/{expense_id}")
+async def api_update_expense(expense_id: int, payload: ExpenseIn, _=Depends(require_admin)):
+    try:
+        return update_expense(expense_id, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/expenses/{expense_id}")
+async def api_delete_expense(expense_id: int, _=Depends(require_admin)):
+    delete_expense(expense_id)
+    return {"ok": True}
 
 
 @app.get("/api/orders")
@@ -203,6 +237,20 @@ async def api_add_order(payload: OrderIn, _=Depends(require_admin)):
         return add_order(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(400, str(exc))
+
+
+@app.post("/api/orders/{order_id}")
+async def api_update_order(order_id: int, payload: OrderIn, _=Depends(require_admin)):
+    try:
+        return update_order(order_id, payload.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.delete("/api/orders/{order_id}")
+async def api_delete_order(order_id: int, _=Depends(require_admin)):
+    delete_order(order_id)
+    return {"ok": True}
 
 
 @app.post("/api/orders/{order_id}/progress")
