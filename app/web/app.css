@@ -68,13 +68,16 @@ button:active { transform: scale(.98); }
   right: 0;
   bottom: 0;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
   padding: 8px 10px calc(8px + var(--safe-b));
   background: rgba(255, 255, 255, .96);
   border-top: 1px solid var(--line);
 }
-.tabs button { background: transparent; color: var(--muted); font-weight: 600; transition: background .18s ease, color .18s ease; }
+.tabs button { background: transparent; color: var(--muted); font-weight: 600; font-size: 12px; padding: 10px 4px; transition: background .18s ease, color .18s ease; }
+.order-card { padding: 12px 0; border-bottom: 1px solid var(--line); }
+.order-card:last-child { border-bottom: 0; }
+.order-card.done { opacity: .72; }
 .tabs button.active { background: var(--accent-soft); color: var(--accent); }
 .task { padding: 10px 0; border-bottom: 1px solid var(--line); }
 .task:last-child { border-bottom: 0; }

@@ -17,9 +17,10 @@ const state = {
   calMonth: null,
   more: "menu",
   draft: null,
+  orders: [],
 };
 
-const titles = { today: "Сегодня", calendar: "Календарь", money: "Деньги", more: "Ещё" };
+const titles = { today: "Сегодня", orders: "Заказы", calendar: "Календарь", money: "Деньги", more: "Ещё" };
 
 function authHeaders() {
   const h = {};
@@ -91,6 +92,7 @@ async function loadAll() {
   state.dash = await api("/api/dashboard");
   if (!state.calMonth) state.calMonth = state.meta.today.slice(0, 7);
   await loadCalendar();
+  state.orders = await api("/api/orders");
   if (!state.selectedDay) state.selectedDay = state.meta.today;
   render();
 }
@@ -110,6 +112,7 @@ function render() {
   });
   const view = document.getElementById("view");
   if (state.tab === "today") view.innerHTML = renderToday();
+  if (state.tab === "orders") view.innerHTML = renderOrders();
   if (state.tab === "calendar") view.innerHTML = renderCalendar();
   if (state.tab === "money") view.innerHTML = renderMoney();
   if (state.tab === "more") view.innerHTML = renderMore();
@@ -239,6 +242,53 @@ function renderMoney() {
   `;
 }
 
+function orderFinished(order) {
+  if (order.status === "done" || order.status === "cancelled") return true;
+  return Number(order.quantity_total) > 0 && Number(order.quantity_done) >= Number(order.quantity_total);
+}
+
+function statusName(status) {
+  return { open: "не начат", in_progress: "в работе", done: "выполнен", cancelled: "отменён" }[status] || status;
+}
+
+function sortedOrders(orders) {
+  return [...(orders || [])].sort((a, b) => Number(orderFinished(a)) - Number(orderFinished(b)) || b.id - a.id);
+}
+
+function orderCardHtml(order) {
+  const total = Number(order.quantity_total || 0);
+  const done = Number(order.quantity_done || 0);
+  const left = Math.max(0, total - done);
+  const pct = total ? Math.min(100, (done / total) * 100) : (orderFinished(order) ? 100 : 0);
+  return `
+    <button class="ghost list-btn order-card ${orderFinished(order) ? "done" : ""}" data-order="${order.id}">
+      <div class="row"><b>${esc(order.title)}</b><span class="pill">${statusName(order.status)}</span></div>
+      <div class="muted">${esc(order.client_name || "без клиента")}</div>
+      <div class="row" style="margin-top:6px"><span>${fmt(done)} из ${fmt(total)} ${esc(order.unit || "")}</span><span>${total ? `осталось ${fmt(left)}` : ""}</span></div>
+      <div class="bar"><span style="width:${pct}%"></span></div>
+    </button>
+  `;
+}
+
+function renderOrders() {
+  const orders = sortedOrders(state.orders);
+  const active = orders.filter((order) => !orderFinished(order));
+  const finished = orders.filter((order) => orderFinished(order));
+  return `
+    <div class="actions" style="margin-bottom:12px">
+      <button class="primary" data-open="order">Новый заказ</button>
+    </div>
+    <div class="card">
+      <h2>Невыполненные</h2>
+      ${active.length ? active.map(orderCardHtml).join("") : `<div class="muted">Все заказы выполнены.</div>`}
+    </div>
+    <div class="card">
+      <h2>Выполненные</h2>
+      ${finished.length ? finished.map(orderCardHtml).join("") : `<div class="muted">Выполненных заказов пока нет.</div>`}
+    </div>
+  `;
+}
+
 function renderMore() {
   if (state.more === "clients") return `<div id="more-body"></div>`;
   if (state.more === "orders") return `<div id="more-body"></div>`;
@@ -246,7 +296,7 @@ function renderMore() {
   return `
     <div class="card">
       <button class="ghost" style="width:100%;margin-bottom:8px" data-more="clients">Клиенты</button>
-      <button class="ghost" style="width:100%;margin-bottom:8px" data-more="orders">Заказы</button>
+      <button class="ghost" style="width:100%;margin-bottom:8px" data-tabjump="orders">Заказы</button>
       <button class="ghost" style="width:100%;margin-bottom:8px" data-more="settings">Настройки</button>
       <button class="ghost" style="width:100%" data-open="client">Новый клиент</button>
     </div>
@@ -267,6 +317,7 @@ function bindView() {
   document.querySelectorAll("[data-month]").forEach((btn) => btn.onclick = () => shiftMonth(Number(btn.dataset.month)));
   document.querySelectorAll("[data-order]").forEach((btn) => btn.onclick = () => openOrder(Number(btn.dataset.order)));
   document.querySelectorAll("[data-more]").forEach((btn) => btn.onclick = () => openMore(btn.dataset.more));
+  document.querySelectorAll("[data-tabjump]").forEach((btn) => btn.onclick = () => { state.tab = btn.dataset.tabjump; state.more = "menu"; render(); });
   const exp = document.getElementById("btn-export");
   if (exp) exp.onclick = downloadExport;
   if (state.tab === "money") fillHistory();
@@ -300,9 +351,9 @@ async function openMore(kind, keep) {
     body.querySelectorAll("[data-client]").forEach((btn) => btn.onclick = () => openClient(Number(btn.dataset.client)));
   }
   if (kind === "orders") {
-    const orders = await api("/api/orders");
-    body.innerHTML = `<button class="ghost" data-back="1">Назад</button><div class="card" style="margin-top:12px">${orders.map((o) => `<button class="ghost list-btn" data-order="${o.id}"><div class="row"><b>${esc(o.title)}</b><span class="pill">${esc(o.status)}</span></div><div class="muted">${esc(o.client_name || "без клиента")} · ${fmt(o.quantity_done)}/${fmt(o.quantity_total)} ${esc(o.unit || "")} · долг ${fmt(o.debt_amount)} ${esc(o.price_currency)}</div></button>`).join("") || "Заказов нет."}</div>`;
-    body.querySelectorAll("[data-order]").forEach((btn) => btn.onclick = () => openOrder(Number(btn.dataset.order)));
+    state.tab = "orders";
+    render();
+    return;
   }
   if (kind === "settings") {
     const s = await api("/api/settings");
@@ -595,11 +646,17 @@ async function openClient(clientId) {
 
 async function openOrder(orderId) {
   const order = await api(`/api/orders/${orderId}`);
-  const body = ensureMoreBody("orders");
+  state.tab = "orders";
+  state.more = "menu";
+  document.getElementById("page-title").textContent = titles.orders;
+  document.querySelectorAll(".tabs button").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.tab === "orders");
+  });
+  const body = document.getElementById("view");
   body.innerHTML = `
     <button class="ghost" id="back-orders">Назад</button>
     <div class="card" style="margin-top:12px">
-      <div class="row"><h2>${esc(order.title)}</h2><span class="pill">${esc(order.status)}</span></div>
+      <div class="row"><h2>${esc(order.title)}</h2><span class="pill">${statusName(order.status)}</span></div>
       <div class="muted">${esc(order.client_name || "без клиента")}</div>
       <div>${esc(order.details || "")}</div>
       <div class="muted" style="margin-top:8px">Цена ${fmt(order.price_amount)} ${esc(order.price_currency)} · оплачено ${fmt(order.paid_amount)} · долг ${fmt(order.debt_amount)}</div>
@@ -613,7 +670,7 @@ async function openOrder(orderId) {
     </div>
     <div class="card"><h2>Календарь заказа</h2>${(order.days || []).map((d) => `<div class="list-item"><div class="row"><b>${esc(d.day)}</b><span>${fmt(d.done_qty)} / ${fmt(d.planned_qty)}</span></div>${Number(d.carried_in) ? `<div class="muted">перенос ${fmt(d.carried_in)}</div>` : ""}<div class="actions"><button class="primary" data-done="${order.id}" data-day="${d.day}" data-qty="${d.planned_qty}">Сделано</button><button class="ghost" data-partial="${order.id}" data-day="${d.day}">Частично</button></div></div>`).join("") || "Дней нет."}</div>
   `;
-  document.getElementById("back-orders").onclick = () => openMore("orders");
+  document.getElementById("back-orders").onclick = () => { state.tab = "orders"; render(); };
   body.querySelectorAll("[data-done]").forEach((btn) => btn.onclick = async () => {
     await api(`/api/orders/${btn.dataset.done}/progress`, { method: "POST", body: JSON.stringify({ day: btn.dataset.day, done_qty: Number(btn.dataset.qty) }) });
     toast("Отметил выполнение");
@@ -671,7 +728,8 @@ async function openOrder(orderId) {
     await api(`/api/orders/${order.id}`, { method: "DELETE" });
     toast("Заказ удалён");
     await loadAll();
-    openMore("orders");
+    state.tab = "orders";
+    render();
   };
 }
 
