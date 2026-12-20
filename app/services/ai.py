@@ -37,7 +37,7 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 {
   "intent": "payment|expense|order|progress|mixed|unknown",
   "summary": "коротко по-русски что будет записано",
-  "transcript": "дословный текст сообщения пользователя",
+  "transcript": "только слова пользователя, без служебных пометок",
   "client_name": "имя или пусто",
   "payment": null или {
     "amount": число,
@@ -95,6 +95,7 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 - Нельзя считать цену работы из объёма и дневной нормы.
 - Имя клиента выбирай только из списка известных клиентов. Бери самое похожее имя, не переводи его и не заменяй другим словом.
 - Если похожего клиента нет, оставь услышанное имя как есть.
+- В transcript пиши только то, что сказал пользователь. Не добавляй «голосовое сообщение», длительность, таймкоды и другие служебные слова.
 """
 
 
@@ -145,8 +146,16 @@ def _numbers_in(text: str) -> set[float]:
     return found
 
 
+def clean_transcript(text: str) -> str:
+    value = text or ""
+    value = re.sub(r"(?i)голосовое сообщение", " ", value)
+    value = re.sub(r"\b\d{1,2}:\d{2}(?::\d{2})?\b", " ", value)
+    value = re.sub(r"\s+", " ", value).strip(" \n\t-–—.,;")
+    return value
+
+
 def sanitize_parsed(parsed: dict, source_text: str = "") -> dict:
-    transcript = (parsed.get("transcript") or source_text or "").strip()
+    transcript = clean_transcript(parsed.get("transcript") or source_text or "")
     numbers = _numbers_in(transcript)
     payment = parsed.get("payment") or None
     order = parsed.get("order") or None
@@ -270,7 +279,7 @@ async def parse_user_input(text: str = "", audio_bytes: bytes | None = None, aud
         raise RuntimeError("Не задан OPENROUTER_API_KEY")
     model = _model()
     user_content: list[dict[str, Any]] = [
-        {"type": "text", "text": _context() + "\n\nСообщение пользователя:\n" + (text or "голосовое сообщение")}
+        {"type": "text", "text": _context() + "\n\nСообщение пользователя:\n" + (text or "Пользователь прислал голос. Расшифруй только его слова.")}
     ]
     if audio_bytes:
         user_content.append({

@@ -85,11 +85,13 @@ def format_dashboard() -> str:
 
 
 def format_draft(parsed: dict) -> str:
-    usage = parsed.get("_usage") or {}
-    lines = [parsed.get("summary") or "Черновик записи", ""]
-    if parsed.get("transcript"):
-        lines.append(f"Услышал: {parsed['transcript']}")
-        lines.append("")
+    from app.services.ai import clean_transcript
+
+    lines = ["Проверьте запись"]
+    transcript = clean_transcript(parsed.get("transcript") or "")
+    if transcript:
+        lines.append(transcript)
+    lines.append("")
     if parsed.get("client_name"):
         lines.append(f"Клиент: {parsed['client_name']}")
         heard = parsed.get("heard_client_name")
@@ -98,7 +100,7 @@ def format_draft(parsed: dict) -> str:
         elif heard and not (parsed.get("client_match") or {}).get("confident") and list_clients():
             lines.append("Точного клиента не нашёл. Выберите из списка или исправьте текст.")
     payment = parsed.get("payment")
-    if payment:
+    if payment and payment.get("amount"):
         lines.append(
             f"Оплата: {payment.get('amount')} {payment.get('currency')} — {payment.get('purpose') or 'без описания'}"
         )
@@ -106,13 +108,9 @@ def format_draft(parsed: dict) -> str:
             lines.append("Это предоплата.")
     order = parsed.get("order")
     if order:
-        lines.append(f"Заказ: {order.get('title')}")
-        if order.get("details"):
-            lines.append(order["details"])
+        lines.append(f"Заказ: {order.get('title') or 'без названия'}")
         if order.get("price_amount"):
-            lines.append(f"Цена работы: {order.get('price_amount')} {order.get('price_currency') or ''}".rstrip())
-        else:
-            lines.append("Цена работы не указана.")
+            lines.append(f"Цена: {order.get('price_amount')} {order.get('price_currency') or ''}".rstrip())
         if order.get("start_date"):
             lines.append(f"Старт: {order.get('start_date')}")
         if order.get("quantity_total"):
@@ -120,25 +118,23 @@ def format_draft(parsed: dict) -> str:
                 f"Объём: {order.get('quantity_total')} {order.get('unit') or ''}, в день {order.get('daily_quota') or '—'}".rstrip()
             )
         elif order.get("daily_quota"):
-            lines.append(f"В день: {order.get('daily_quota')} {order.get('unit') or ''}. Общий объём не указан.".rstrip())
+            lines.append(f"В день: {order.get('daily_quota')} {order.get('unit') or ''}".rstrip())
         if order.get("quantity_total") and order.get("daily_quota") and float(order["quantity_total"]) > float(order["daily_quota"]):
             plan = build_schedule(order)
-            lines.append("Распределение по дням:")
+            lines.append("По дням:")
             for day, qty in plan:
                 lines.append(f"• {day}: {qty:g} {order.get('unit') or ''}".rstrip())
     expense = parsed.get("expense")
-    if expense:
+    if expense and expense.get("amount"):
+        envelope = {"work": "работа", "life": "жизнь", "wants": "хотелки"}.get(expense.get("envelope"), "жизнь")
         lines.append(
-            f"Трата ({expense.get('envelope')}): {expense.get('amount')} {expense.get('currency')} — {expense.get('category') or expense.get('note') or ''}"
+            f"Трата, {envelope}: {expense.get('amount')} {expense.get('currency')} — {expense.get('category') or expense.get('note') or ''}"
         )
     progress = parsed.get("progress")
     if progress:
-        lines.append(f"Прогресс: {progress.get('done_qty')} по заказу {progress.get('order_title') or progress.get('order_id')}")
-    if usage:
-        lines.append("")
-        lines.append(f"ИИ: ${usage.get('cost_usd', 0):.6f}")
+        lines.append(f"Сделано: {progress.get('done_qty')} по заказу {progress.get('order_title') or ''}".rstrip())
     lines.append("")
-    lines.append("Записать это в базу?")
+    lines.append("Записать?")
     return "\n".join(lines)
 
 

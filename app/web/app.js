@@ -113,6 +113,9 @@ function render() {
   if (state.tab === "calendar") view.innerHTML = renderCalendar();
   if (state.tab === "money") view.innerHTML = renderMoney();
   if (state.tab === "more") view.innerHTML = renderMore();
+  view.classList.remove("swap");
+  void view.offsetWidth;
+  view.classList.add("swap");
   bindView();
 }
 
@@ -389,16 +392,22 @@ function categoryOptions() {
   return (state.meta.categories || []).filter((c) => c.kind === "income").map((c) => `<option value="${c.id}">${c.name}</option>`).join("");
 }
 
+let sheetTimer = null;
+
 function openSheet(html) {
   const sheet = document.getElementById("sheet");
+  clearTimeout(sheetTimer);
   sheet.classList.remove("hidden");
   sheet.innerHTML = `<div class="panel">${html}<div class="actions"><button class="ghost" id="close-sheet">Закрыть</button></div></div>`;
+  requestAnimationFrame(() => sheet.classList.add("open"));
   document.getElementById("close-sheet").onclick = closeSheet;
   sheet.onclick = (e) => { if (e.target === sheet) closeSheet(); };
 }
 
 function closeSheet() {
-  document.getElementById("sheet").classList.add("hidden");
+  const sheet = document.getElementById("sheet");
+  sheet.classList.remove("open");
+  sheetTimer = setTimeout(() => sheet.classList.add("hidden"), 220);
 }
 
 async function orderOptions(selected) {
@@ -849,12 +858,10 @@ function showDraft(draft) {
   const candidates = (!match.confident && draft.heard_client_name) ? (match.candidates || []) : [];
   openSheet(`
     <h2>Проверьте запись</h2>
-    <div>${esc(draft.summary || "Черновик")}</div>
     <label>Что услышал</label>
     <textarea id="draft-text" rows="3">${esc(draft.transcript || "")}</textarea>
     <div class="muted">${draftLines(draft).map((line) => esc(line)).join("<br>")}</div>
     ${candidates.map((client) => `<button class="ghost" data-pick-client="${client.id}" style="width:100%;margin-top:8px">Клиент: ${esc(client.name)}</button>`).join("")}
-    <div class="muted">ИИ: $${Number((draft._usage || {}).cost_usd || 0).toFixed(6)}</div>
     <button class="primary" id="draft-save">Записать</button>
     <button class="ghost" id="draft-reparse">Переразобрать текст</button>
   `);
