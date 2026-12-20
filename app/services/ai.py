@@ -36,6 +36,7 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 {
   "intent": "payment|expense|order|progress|mixed|unknown",
   "summary": "коротко по-русски что будет записано",
+  "transcript": "дословный текст сообщения пользователя",
   "client_name": "имя или пусто",
   "payment": null или {
     "amount": число,
@@ -83,8 +84,65 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 - Жизненные траты: envelope=life. Хотелка: wants. Рабочий расход: work.
 - Звёзды Telegram: currency=XTR.
 - Если данных мало, заполни что понял, остальное null или пустые строки.
-- Не выдумывай суммы.
+- Не выдумывай суммы, цены, объём работы и любые числа, которых нет в сообщении.
+- Оплата и цена работы — разные вещи. «Скинул 200 рублей» значит только payment.amount=200. price_amount ставь 0, если пользователь прямо не назвал цену работы.
+- «По 20 в день» значит только daily_quota=20. quantity_total ставь 0, если пользователь не назвал общий объём.
+- Нельзя делить оплату на дневную норму и получать из этого объём или цену. 200 / 20 не равно 10 человек.
+- Нельзя считать цену работы из объёма и дневной нормы.
 """
+
+
+def _numbers_in(text: str) -> set[float]:
+    found = set()
+    for raw in re.findall(r"\d+(?:[.,]\d+)?", text or ""):
+        found.add(float(raw.replace(",", ".")))
+    return found
+
+
+def sanitize_parsed(parsed: dict, source_text: str = "") -> dict:
+    transcript = (parsed.get("transcript") or source_text or "").strip()
+    numbers = _numbers_in(transcript)
+    payment = parsed.get("payment") or None
+    order = parsed.get("order") or None
+    expense = parsed.get("expense") or None
+
+    if payment and payment.get("amount") is not None:
+        amount = float(payment["amount"])
+        if numbers and amount not in numbers:
+            payment["amount"] = 0
+
+    if expense and expense.get("amount") is not None:
+        amount = float(expense["amount"])
+        if numbers and amount not in numbers:
+            expense["amount"] = 0
+
+    if order:
+        price = float(order.get("price_amount") or 0)
+        total = float(order.get("quantity_total") or 0)
+        daily = float(order.get("daily_quota") or 0)
+        paid = float((payment or {}).get("amount") or 0)
+
+        if numbers:
+            if daily and daily not in numbers:
+                order["daily_quota"] = 0
+                daily = 0
+            if total and total not in numbers:
+                order["quantity_total"] = 0
+                total = 0
+            if price and price not in numbers:
+                order["price_amount"] = 0
+                price = 0
+        # Payment is not the job price unless the user named the price separately.
+        if price and paid and price == paid:
+            price_said = bool(re.search(r"(цен[аыуе]|стоим|за работ|прайс)", transcript, re.I))
+            if not price_said:
+                order["price_amount"] = 0
+                price = 0
+        if total and daily and paid and abs(total - (paid / daily)) < 0.001 and total not in numbers:
+            order["quantity_total"] = 0
+
+    parsed["transcript"] = transcript
+    return parsed
 
 
 def _extract_json(text: str) -> dict:
@@ -187,7 +245,7 @@ async def parse_user_input(text: str = "", audio_bytes: bytes | None = None, aud
         usage = data.get("usage") or {}
         content = (((data.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
         try:
-            parsed = _extract_json(content)
+            parsed = sanitize_parsed(_extract_json(content), text)
             stats = log_usage(model, purpose, usage, True)
         except Exception as exc:
             log_usage(model, purpose, usage, False, content[:500])
