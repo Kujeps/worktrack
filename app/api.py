@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -186,9 +186,11 @@ async def api_update_payment(payment_id: int, payload: PaymentIn, _=Depends(requ
 
 
 @app.delete("/api/payments/{payment_id}")
-async def api_delete_payment(payment_id: int, _=Depends(require_admin)):
-    delete_payment(payment_id)
-    return {"ok": True}
+async def api_delete_payment(payment_id: int, drop_order: bool = False, _=Depends(require_admin)):
+    try:
+        return delete_payment(payment_id, drop_order)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
 
 
 @app.get("/api/expenses")
@@ -270,7 +272,13 @@ async def api_status(order_id: int, payload: dict, _=Depends(require_admin)):
 async def api_calendar(start: str | None = None, end: str | None = None, _=Depends(require_admin)):
     start_day = date.fromisoformat(start) if start else today().replace(day=1)
     end_day = date.fromisoformat(end) if end else (start_day + timedelta(days=40))
-    return calendar_range(start_day.isoformat(), end_day.isoformat())
+    start_iso = start_day.isoformat()
+    end_iso = end_day.isoformat()
+    return {
+        "tasks": calendar_range(start_iso, end_iso),
+        "payments": list_payments(300, start_iso, end_iso),
+        "expenses": list_expenses(300, start_iso, end_iso),
+    }
 
 
 @app.post("/api/currencies")
@@ -316,10 +324,39 @@ async def api_ai_usage(_=Depends(require_admin)):
     return usage_stats()
 
 
+def _audio_format(filename: str | None, content_type: str | None) -> str:
+    raw = f"{filename or ''} {content_type or ''}".lower()
+    if "wav" in raw:
+        return "wav"
+    if "mp3" in raw or "mpeg" in raw:
+        return "mp3"
+    if "mp4" in raw or "m4a" in raw or "aac" in raw:
+        return "m4a"
+    if "ogg" in raw or "webm" in raw:
+        return "ogg"
+    return "ogg"
+
+
 @app.post("/api/ai/parse")
 async def api_ai_parse(payload: TextIn, _=Depends(require_admin)):
     try:
         return await parse_user_input(text=payload.text)
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.post("/api/ai/voice")
+async def api_ai_voice(file: UploadFile = File(...), _=Depends(require_admin)):
+    data = await file.read()
+    if not data:
+        raise HTTPException(400, "Пустая запись")
+    if len(data) > 8_000_000:
+        raise HTTPException(400, "Голосовое слишком длинное")
+    try:
+        return await parse_user_input(
+            audio_bytes=data,
+            audio_format=_audio_format(file.filename, file.content_type),
+        )
     except Exception as exc:
         raise HTTPException(400, str(exc))
 

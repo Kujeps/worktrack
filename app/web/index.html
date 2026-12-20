@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#ffffff" />
   <title>WorkFin</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
-  <link rel="stylesheet" href="/static/app.css?v=5" />
+  <link rel="stylesheet" href="/static/app.css?v=6" />
 </head>
 <body>
   <div id="app">
@@ -15,7 +15,10 @@
         <div class="eyebrow">личный учёт</div>
         <h1 id="page-title">Сегодня</h1>
       </div>
-      <button class="ghost" id="btn-refresh">Обновить</button>
+      <div class="top-actions">
+        <button class="primary" id="btn-voice">Голос</button>
+        <button class="ghost" id="btn-refresh">Обновить</button>
+      </div>
     </header>
     <main id="view"></main>
     <nav class="tabs">
@@ -26,6 +29,6 @@
     </nav>
   </div>
   <div id="sheet" class="sheet hidden"></div>
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

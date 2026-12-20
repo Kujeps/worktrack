@@ -242,21 +242,39 @@ def update_payment(payment_id: int, data: dict) -> dict:
         return payment_view(conn, payment_id)
 
 
-def delete_payment(payment_id: int) -> None:
+def delete_payment(payment_id: int, drop_order: bool = False) -> dict:
     with db() as conn:
+        payment = row(conn.execute("SELECT * FROM payments WHERE id = ?", (payment_id,)))
+        if not payment:
+            raise ValueError("Оплата не найдена")
+        order_id = payment["order_id"]
         conn.execute("DELETE FROM payments WHERE id = ?", (payment_id,))
+        left = 0
+        if order_id:
+            left = row(conn.execute(
+                "SELECT COUNT(*) AS n FROM payments WHERE order_id = ?",
+                (order_id,),
+            ))["n"]
+    removed_order = False
+    if drop_order and order_id and not left:
+        delete_order(order_id)
+        removed_order = True
+    return {"ok": True, "order_id": order_id, "removed_order": removed_order}
 
 
-def list_payments(limit: int = 100) -> list[dict]:
+def list_payments(limit: int = 100, start: str | None = None, end: str | None = None) -> list[dict]:
+    sql = """SELECT p.*, c.name AS client_name, o.title AS order_title
+             FROM payments p
+             LEFT JOIN clients c ON c.id = p.client_id
+             LEFT JOIN orders o ON o.id = p.order_id"""
+    params: list = []
+    if start and end:
+        sql += " WHERE p.paid_at BETWEEN ? AND ?"
+        params.extend([start, end])
+    sql += " ORDER BY p.id DESC LIMIT ?"
+    params.append(limit)
     with db() as conn:
-        return rows(conn.execute(
-            """SELECT p.*, c.name AS client_name, o.title AS order_title
-               FROM payments p
-               LEFT JOIN clients c ON c.id = p.client_id
-               LEFT JOIN orders o ON o.id = p.order_id
-               ORDER BY p.id DESC LIMIT ?""",
-            (limit,),
-        ))
+        return rows(conn.execute(sql, params))
 
 
 def add_expense(data: dict) -> dict:
@@ -315,9 +333,16 @@ def delete_expense(expense_id: int) -> None:
         conn.execute("DELETE FROM expenses WHERE id = ?", (expense_id,))
 
 
-def list_expenses(limit: int = 100) -> list[dict]:
+def list_expenses(limit: int = 100, start: str | None = None, end: str | None = None) -> list[dict]:
+    sql = "SELECT * FROM expenses"
+    params: list = []
+    if start and end:
+        sql += " WHERE spent_at BETWEEN ? AND ?"
+        params.extend([start, end])
+    sql += " ORDER BY id DESC LIMIT ?"
+    params.append(limit)
     with db() as conn:
-        return rows(conn.execute("SELECT * FROM expenses ORDER BY id DESC LIMIT ?", (limit,)))
+        return rows(conn.execute(sql, params))
 
 
 def _daterange(start: date, end: date):

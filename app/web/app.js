@@ -11,21 +11,30 @@ const state = {
   meta: null,
   dash: null,
   calendar: [],
+  calPayments: [],
+  calExpenses: [],
   selectedDay: null,
   calMonth: null,
   more: "menu",
+  draft: null,
 };
 
 const titles = { today: "Сегодня", calendar: "Календарь", money: "Деньги", more: "Ещё" };
 
-function headers() {
-  const h = { "Content-Type": "application/json" };
+function authHeaders() {
+  const h = {};
   if (tg?.initData) h["X-Telegram-Init-Data"] = tg.initData;
   return h;
 }
 
+function headers() {
+  return { "Content-Type": "application/json", ...authHeaders() };
+}
+
 async function api(path, options = {}) {
-  const res = await fetch(path, { ...options, headers: { ...headers(), ...(options.headers || {}) } });
+  const extra = options.headers || {};
+  const base = options.body instanceof FormData ? authHeaders() : headers();
+  const res = await fetch(path, { ...options, headers: { ...base, ...extra } });
   if (!res.ok) {
     let msg = "Ошибка запроса";
     try { msg = (await res.json()).detail || msg; } catch {}
@@ -81,10 +90,17 @@ async function loadAll() {
   state.meta = await api("/api/meta");
   state.dash = await api("/api/dashboard");
   if (!state.calMonth) state.calMonth = state.meta.today.slice(0, 7);
-  const bounds = monthBounds(state.calMonth);
-  state.calendar = await api(`/api/calendar?start=${bounds.start}&end=${bounds.end}`);
+  await loadCalendar();
   if (!state.selectedDay) state.selectedDay = state.meta.today;
   render();
+}
+
+async function loadCalendar() {
+  const bounds = monthBounds(state.calMonth);
+  const cal = await api(`/api/calendar?start=${bounds.start}&end=${bounds.end}`);
+  state.calendar = cal.tasks || [];
+  state.calPayments = cal.payments || [];
+  state.calExpenses = cal.expenses || [];
 }
 
 function render() {
@@ -162,6 +178,10 @@ function renderCalendar() {
     byDay[item.day] = byDay[item.day] || [];
     byDay[item.day].push(item);
   });
+  const moneyDays = new Set([
+    ...(state.calPayments || []).map((item) => item.paid_at),
+    ...(state.calExpenses || []).map((item) => item.spent_at),
+  ]);
   let cells = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"].map((d) => `<div class="dow muted">${d}</div>`).join("");
   for (let i = 0; i < startPad; i++) cells += `<div></div>`;
   for (let day = 1; day <= daysInMonth; day++) {
@@ -169,6 +189,7 @@ function renderCalendar() {
     const date = new Date(iso + "T00:00:00");
     const cls = ["day"];
     if (byDay[iso]) cls.push("has");
+    if (moneyDays.has(iso)) cls.push("money");
     if (daysOff.has(date.getDay() === 0 ? 6 : date.getDay() - 1) || daysOff.has(date.getDay())) {
       // Python weekday: Mon=0 ... Sun=6. JS: Sun=0 ... Sat=6
     }
@@ -178,6 +199,8 @@ function renderCalendar() {
     cells += `<button class="${cls.join(" ")}" data-daypick="${iso}">${day}</button>`;
   }
   const selected = byDay[state.selectedDay] || [];
+  const dayPays = (state.calPayments || []).filter((item) => item.paid_at === state.selectedDay);
+  const dayExps = (state.calExpenses || []).filter((item) => item.spent_at === state.selectedDay);
   return `
     <div class="card">
       <div class="row">
@@ -190,6 +213,14 @@ function renderCalendar() {
     <div class="card">
       <h2>${state.selectedDay}</h2>
       ${selected.length ? selected.map(taskHtml).join("") : `<div class="muted">На этот день работ нет.</div>`}
+    </div>
+    <div class="card">
+      <h2>Оплаты</h2>
+      ${dayPays.length ? dayPays.map((p) => `<div class="list-item"><div class="row"><b>+ ${fmt(p.amount)} ${esc(p.currency)}</b><span>${esc(p.client_name || "")}</span></div><div class="muted">${esc(p.purpose || "оплата")}${p.order_title ? " · " + esc(p.order_title) : ""}</div><div class="actions"><button class="danger" data-del-pay="${p.id}" data-order-id="${p.order_id || ""}">Удалить</button></div></div>`).join("") : `<div class="muted">Оплат нет.</div>`}
+    </div>
+    <div class="card">
+      <h2>Траты</h2>
+      ${dayExps.length ? dayExps.map((e) => `<div class="list-item"><div class="row"><b>− ${fmt(e.amount)} ${esc(e.currency)}</b><span>${envelopeName(e.envelope)}</span></div><div class="muted">${esc(e.category || e.note || "трата")}</div><div class="actions"><button class="danger" data-del-exp="${e.id}">Удалить</button></div></div>`).join("") : `<div class="muted">Трат нет.</div>`}
     </div>
   `;
 }
@@ -228,6 +259,8 @@ function bindView() {
   });
   document.querySelectorAll("[data-partial]").forEach((btn) => btn.onclick = () => openPartial(btn.dataset.partial, btn.dataset.day));
   document.querySelectorAll("[data-daypick]").forEach((btn) => btn.onclick = () => { state.selectedDay = btn.dataset.daypick; render(); });
+  document.querySelectorAll("[data-del-pay]").forEach((btn) => btn.onclick = () => removePayment(Number(btn.dataset.delPay), btn.dataset.orderId));
+  document.querySelectorAll("[data-del-exp]").forEach((btn) => btn.onclick = () => removeExpense(Number(btn.dataset.delExp)));
   document.querySelectorAll("[data-month]").forEach((btn) => btn.onclick = () => shiftMonth(Number(btn.dataset.month)));
   document.querySelectorAll("[data-order]").forEach((btn) => btn.onclick = () => openOrder(Number(btn.dataset.order)));
   document.querySelectorAll("[data-more]").forEach((btn) => btn.onclick = () => openMore(btn.dataset.more));
@@ -242,28 +275,16 @@ async function fillHistory() {
   const box = document.getElementById("money-history");
   if (!box) return;
   const lines = [
-    ...payments.map((p) => ({ t: p.paid_at, html: `<div class="list-item"><div class="row"><b>+ ${fmt(p.amount)} ${esc(p.currency)}</b><span>${esc(p.client_name || "")}</span></div><div class="muted">${esc(p.purpose || "оплата")}${p.order_title ? " · " + esc(p.order_title) : ""} · работа ${fmt(p.alloc_work)} / жизнь ${fmt(p.alloc_life)} / хотелки ${fmt(p.alloc_wants)}</div><div class="actions"><button class="ghost" data-edit-pay="${p.id}">Изменить</button><button class="danger" data-del-pay="${p.id}">Удалить</button></div></div>` })),
+    ...payments.map((p) => ({ t: p.paid_at, html: `<div class="list-item"><div class="row"><b>+ ${fmt(p.amount)} ${esc(p.currency)}</b><span>${esc(p.client_name || "")}</span></div><div class="muted">${esc(p.purpose || "оплата")}${p.order_title ? " · " + esc(p.order_title) : ""} · работа ${fmt(p.alloc_work)} / жизнь ${fmt(p.alloc_life)} / хотелки ${fmt(p.alloc_wants)}</div><div class="actions"><button class="ghost" data-edit-pay="${p.id}">Изменить</button><button class="danger" data-del-pay="${p.id}" data-order-id="${p.order_id || ""}">Удалить</button></div></div>` })),
     ...expenses.map((e) => ({ t: e.spent_at, html: `<div class="list-item"><div class="row"><b>− ${fmt(e.amount)} ${esc(e.currency)}</b><span>${envelopeName(e.envelope)}</span></div><div class="muted">${esc(e.category || e.note || "трата")}</div><div class="actions"><button class="ghost" data-edit-exp="${e.id}">Изменить</button><button class="danger" data-del-exp="${e.id}">Удалить</button></div></div>` })),
   ].sort((a, b) => (a.t < b.t ? 1 : -1));
   box.innerHTML = lines.length ? lines.map((x) => x.html).join("") : "Пока пусто.";
   state.payments = payments;
   state.expenses = expenses;
   box.querySelectorAll("[data-edit-pay]").forEach((btn) => btn.onclick = () => openEditPayment(Number(btn.dataset.editPay)));
-  box.querySelectorAll("[data-del-pay]").forEach((btn) => btn.onclick = async () => {
-    if (!confirm("Удалить эту оплату?")) return;
-    await api(`/api/payments/${btn.dataset.delPay}`, { method: "DELETE" });
-    toast("Оплата удалена");
-    await loadAll();
-    fillHistory();
-  });
+  box.querySelectorAll("[data-del-pay]").forEach((btn) => btn.onclick = () => removePayment(Number(btn.dataset.delPay), btn.dataset.orderId));
   box.querySelectorAll("[data-edit-exp]").forEach((btn) => btn.onclick = () => openEditExpense(Number(btn.dataset.editExp)));
-  box.querySelectorAll("[data-del-exp]").forEach((btn) => btn.onclick = async () => {
-    if (!confirm("Удалить эту трату?")) return;
-    await api(`/api/expenses/${btn.dataset.delExp}`, { method: "DELETE" });
-    toast("Трата удалена");
-    await loadAll();
-    fillHistory();
-  });
+  box.querySelectorAll("[data-del-exp]").forEach((btn) => btn.onclick = () => removeExpense(Number(btn.dataset.delExp)));
 }
 
 async function openMore(kind, keep) {
@@ -708,11 +729,168 @@ async function shiftMonth(delta) {
   const next = new Date(year, month - 1 + delta, 1);
   state.calMonth = `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, "0")}`;
   const bounds = monthBounds(state.calMonth);
-  state.calendar = await api(`/api/calendar?start=${bounds.start}&end=${bounds.end}`);
+  await loadCalendar();
   if (!state.selectedDay || state.selectedDay.slice(0, 7) !== state.calMonth) {
     state.selectedDay = state.calMonth === state.meta.today.slice(0, 7) ? state.meta.today : bounds.start;
   }
   render();
+}
+
+async function removeExpense(expenseId) {
+  if (!confirm("Удалить эту трату?")) return;
+  await api(`/api/expenses/${expenseId}`, { method: "DELETE" });
+  toast("Трата удалена");
+  await loadAll();
+  if (state.tab === "money") fillHistory();
+}
+
+async function removePayment(paymentId, orderId) {
+  if (!confirm("Удалить эту оплату?")) return;
+  let dropOrder = false;
+  if (orderId) {
+    dropOrder = confirm("Убрать связанный заказ из календаря тоже?");
+  }
+  const result = await api(`/api/payments/${paymentId}?drop_order=${dropOrder ? "true" : "false"}`, { method: "DELETE" });
+  toast(result.removed_order ? "Оплата и заказ удалены" : "Оплата удалена");
+  await loadAll();
+  if (state.tab === "money") fillHistory();
+}
+
+function pickMime() {
+  const types = ["audio/ogg;codecs=opus", "audio/mp4", "audio/webm;codecs=opus", "audio/webm"];
+  if (!window.MediaRecorder) return "";
+  return types.find((type) => MediaRecorder.isTypeSupported(type)) || "";
+}
+
+async function openVoice() {
+  openSheet(`
+    <h2>Голос</h2>
+    <div class="muted" id="voice-status">Нажмите запись и скажите, что внести.</div>
+    <button class="primary" id="voice-toggle">Запись</button>
+    <label>Или напишите текстом</label>
+    <textarea id="voice-text" rows="3" placeholder="Вася скинул 100 USDT за инвайт"></textarea>
+    <button class="ghost" id="voice-parse">Разобрать текст</button>
+  `);
+  let recorder = null;
+  let chunks = [];
+  let stream = null;
+  const status = document.getElementById("voice-status");
+  const toggle = document.getElementById("voice-toggle");
+  toggle.onclick = async () => {
+    if (recorder && recorder.state === "recording") {
+      recorder.stop();
+      return;
+    }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch {
+      status.textContent = "Микрофон недоступен. Разрешите доступ или напишите текстом.";
+      return;
+    }
+    const mime = pickMime();
+    chunks = [];
+    recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = (event) => { if (event.data.size) chunks.push(event.data); };
+    recorder.onstop = async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      toggle.textContent = "Запись";
+      status.textContent = "Разбираю…";
+      const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
+      const form = new FormData();
+      const ext = (blob.type.includes("mp4") || blob.type.includes("m4a")) ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
+      form.append("file", blob, `voice.${ext}`);
+      try {
+        const draft = await api("/api/ai/voice", { method: "POST", body: form });
+        showDraft(draft);
+      } catch (err) {
+        status.textContent = err.message;
+      }
+    };
+    recorder.start();
+    toggle.textContent = "Стоп";
+    status.innerHTML = `<span class="rec">Идёт запись…</span>`;
+    setTimeout(() => { if (recorder && recorder.state === "recording") recorder.stop(); }, 60000);
+  };
+  document.getElementById("voice-parse").onclick = async () => {
+    const text = document.getElementById("voice-text").value.trim();
+    if (!text) return toast("Напишите, что внести");
+    status.textContent = "Разбираю…";
+    try {
+      showDraft(await api("/api/ai/parse", { method: "POST", body: JSON.stringify({ text }) }));
+    } catch (err) {
+      status.textContent = err.message;
+    }
+  };
+}
+
+function draftLines(draft) {
+  const lines = [];
+  if (draft.client_name) lines.push(`Клиент: ${draft.client_name}`);
+  if (draft.heard_client_name && draft.heard_client_name !== draft.client_name) {
+    lines.push(`Услышал имя: ${draft.heard_client_name}`);
+  }
+  const payment = draft.payment;
+  if (payment) lines.push(`Оплата: ${payment.amount} ${payment.currency || ""} — ${payment.purpose || "без описания"}`);
+  const order = draft.order;
+  if (order) {
+    lines.push(`Заказ: ${order.title || ""}`);
+    if (order.quantity_total) lines.push(`Объём: ${order.quantity_total} ${order.unit || ""}, в день ${order.daily_quota || "—"}`);
+  }
+  const expense = draft.expense;
+  if (expense) lines.push(`Трата: ${expense.amount} ${expense.currency || ""} — ${expense.category || expense.note || ""}`);
+  const progress = draft.progress;
+  if (progress) lines.push(`Прогресс: ${progress.done_qty}`);
+  return lines;
+}
+
+function showDraft(draft) {
+  state.draft = draft;
+  const match = draft.client_match || {};
+  const candidates = (!match.confident && draft.heard_client_name) ? (match.candidates || []) : [];
+  openSheet(`
+    <h2>Проверьте запись</h2>
+    <div>${esc(draft.summary || "Черновик")}</div>
+    <label>Что услышал</label>
+    <textarea id="draft-text" rows="3">${esc(draft.transcript || "")}</textarea>
+    <div class="muted">${draftLines(draft).map((line) => esc(line)).join("<br>")}</div>
+    ${candidates.map((client) => `<button class="ghost" data-pick-client="${client.id}" style="width:100%;margin-top:8px">Клиент: ${esc(client.name)}</button>`).join("")}
+    <div class="muted">ИИ: $${Number((draft._usage || {}).cost_usd || 0).toFixed(6)}</div>
+    <button class="primary" id="draft-save">Записать</button>
+    <button class="ghost" id="draft-reparse">Переразобрать текст</button>
+  `);
+  document.querySelectorAll("[data-pick-client]").forEach((btn) => btn.onclick = () => {
+    const client = candidates.find((item) => String(item.id) === btn.dataset.pickClient);
+    if (!client) return;
+    state.draft.client_id = client.id;
+    state.draft.client_name = client.name;
+    state.draft.client_match = { confident: true, candidates: [] };
+    showDraft(state.draft);
+  });
+  document.getElementById("draft-reparse").onclick = async () => {
+    const text = document.getElementById("draft-text").value.trim();
+    if (!text) return;
+    try {
+      showDraft(await api("/api/ai/parse", { method: "POST", body: JSON.stringify({ text }) }));
+    } catch (err) {
+      toast(err.message);
+    }
+  };
+  document.getElementById("draft-save").onclick = async () => {
+    const text = document.getElementById("draft-text").value.trim();
+    try {
+      if (text && text !== (state.draft.transcript || "")) {
+        const picked = state.draft.client_id;
+        state.draft = await api("/api/ai/parse", { method: "POST", body: JSON.stringify({ text }) });
+        if (picked) state.draft.client_id = picked;
+      }
+      await api("/api/ai/apply", { method: "POST", body: JSON.stringify(state.draft) });
+      closeSheet();
+      toast("Записал");
+      await loadAll();
+    } catch (err) {
+      toast(err.message);
+    }
+  };
 }
 
 async function downloadExport() {
@@ -729,6 +907,7 @@ document.querySelectorAll(".tabs button").forEach((btn) => {
   btn.onclick = () => { state.tab = btn.dataset.tab; if (state.tab !== "more") state.more = "menu"; render(); };
 });
 document.getElementById("btn-refresh").onclick = () => loadAll().catch((e) => toast(e.message));
+document.getElementById("btn-voice").onclick = () => openVoice().catch((e) => toast(e.message));
 
 loadAll().catch((e) => {
   document.getElementById("view").innerHTML = `<div class="card">Не удалось открыть учёт: ${e.message}</div>`;
