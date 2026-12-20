@@ -90,6 +90,8 @@ SYSTEM_PROMPT = """Ты помощник личного финансового �
 - Если названы и общий объём, и норма в день, например «2500 инвайта по 300 в день», same_day=false: работу нужно распределить по дням.
 - Нельзя делить оплату на дневную норму и получать из этого объём или цену. 200 / 20 не равно 10 человек.
 - Нельзя считать цену работы из объёма и дневной нормы.
+- Имя клиента выбирай только из списка известных клиентов. Бери самое похожее имя, не переводи его и не заменяй другим словом.
+- Если похожего клиента нет, оставь услышанное имя как есть.
 """
 
 
@@ -143,6 +145,18 @@ def sanitize_parsed(parsed: dict, source_text: str = "") -> dict:
             order["quantity_total"] = 0
 
     parsed["transcript"] = transcript
+    from app.services.ledger import match_client
+    heard = (parsed.get("client_name") or "").strip()
+    matched = match_client(heard)
+    parsed["heard_client_name"] = heard
+    parsed["client_match"] = {
+        "score": matched["score"],
+        "confident": matched["confident"],
+        "candidates": [{"id": c["id"], "name": c["name"]} for c in matched["candidates"]],
+    }
+    if matched["client"]:
+        parsed["client_name"] = matched["client"]["name"]
+        parsed["client_id"] = matched["client"]["id"]
     return parsed
 
 

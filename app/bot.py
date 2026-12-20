@@ -15,9 +15,9 @@ from aiogram.types import (
 )
 
 from app.config import ADMIN_ID, BOT_TOKEN, TELEGRAM_PROXY, WEBAPP_URL
-from app.db import pop_draft, save_draft
+from app.db import get_draft, pop_draft, save_draft
 from app.services.ai import parse_user_input
-from app.services.ledger import apply_ai_draft, build_schedule, dashboard
+from app.services.ledger import apply_ai_draft, build_schedule, dashboard, list_clients, match_client
 from app.services.reminders import due_reminders, mark_reminder_sent, render_reminder
 
 def _make_bot() -> Bot | None:
@@ -45,11 +45,23 @@ def main_keyboard() -> ReplyKeyboardMarkup:
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
 
-def draft_keyboard(draft_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(inline_keyboard=[[
+pending_edit: dict[int, str] = {}
+
+
+def draft_keyboard(draft_id: str, parsed: dict | None = None) -> InlineKeyboardMarkup:
+    rows = [[
         InlineKeyboardButton(text="Записать", callback_data=f"ok:{draft_id}"),
-        InlineKeyboardButton(text="Отмена", callback_data=f"no:{draft_id}"),
-    ]])
+        InlineKeyboardButton(text="Исправить", callback_data=f"ed:{draft_id}"),
+    ]]
+    match = (parsed or {}).get("client_match") or {}
+    if parsed and parsed.get("heard_client_name") and not match.get("confident"):
+        for client in match.get("candidates") or []:
+            rows.append([InlineKeyboardButton(
+                text=f"Клиент: {client['name']}",
+                callback_data=f"cl:{draft_id}:{client['id']}",
+            )])
+    rows.append([InlineKeyboardButton(text="Отмена", callback_data=f"no:{draft_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def format_dashboard() -> str:
@@ -75,8 +87,16 @@ def format_dashboard() -> str:
 def format_draft(parsed: dict) -> str:
     usage = parsed.get("_usage") or {}
     lines = [parsed.get("summary") or "Черновик записи", ""]
+    if parsed.get("transcript"):
+        lines.append(f"Услышал: {parsed['transcript']}")
+        lines.append("")
     if parsed.get("client_name"):
         lines.append(f"Клиент: {parsed['client_name']}")
+        heard = parsed.get("heard_client_name")
+        if heard and heard != parsed.get("client_name"):
+            lines.append(f"Услышал имя: {heard}")
+        elif heard and not (parsed.get("client_match") or {}).get("confident") and list_clients():
+            lines.append("Точного клиента не нашёл. Выберите из списка или исправьте текст.")
     payment = parsed.get("payment")
     if payment:
         lines.append(
@@ -167,15 +187,17 @@ async def evening_cmd(message: Message):
     await message.answer(render_reminder("evening"))
 
 
-async def handle_ai(message: Message, text: str = "", audio: bytes | None = None):
+async def handle_ai(message: Message, text: str = "", audio: bytes | None = None, replace_draft_id: str | None = None):
     wait = await message.answer("Разбираю…")
     try:
         parsed = await parse_user_input(text=text, audio_bytes=audio, audio_format="ogg")
     except Exception as exc:
         return await wait.edit_text(f"Не получилось разобрать: {exc}")
-    draft_id = uuid.uuid4().hex[:10]
+    draft_id = replace_draft_id or uuid.uuid4().hex[:10]
+    if replace_draft_id:
+        pop_draft(replace_draft_id)
     save_draft(draft_id, parsed)
-    await wait.edit_text(format_draft(parsed), reply_markup=draft_keyboard(draft_id))
+    await wait.edit_text(format_draft(parsed), reply_markup=draft_keyboard(draft_id, parsed))
 
 
 @dp.message(F.voice)
@@ -195,6 +217,11 @@ async def text_msg(message: Message):
     text = (message.text or "").strip()
     if text.startswith("/"):
         return
+    user_id = message.from_user.id if message.from_user else 0
+    if user_id in pending_edit:
+        draft_id = pending_edit.pop(user_id)
+        await handle_ai(message, text=text, replace_draft_id=draft_id)
+        return
     await handle_ai(message, text=text)
 
 
@@ -211,6 +238,41 @@ async def confirm_draft(call: CallbackQuery):
     except Exception as exc:
         return await call.message.edit_text(f"Не записал: {exc}")
     await call.message.edit_text("Записал.\n\n" + format_dashboard())
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("ed:"))
+async def edit_draft(call: CallbackQuery):
+    if not is_admin(call.from_user.id if call.from_user else None):
+        return await call.answer("Нет доступа", show_alert=True)
+    draft_id = call.data.split(":", 1)[1]
+    payload = get_draft(draft_id)
+    if not payload:
+        return await call.answer("Черновик уже недействителен", show_alert=True)
+    pending_edit[call.from_user.id] = draft_id
+    heard = payload.get("transcript") or ""
+    await call.message.answer(
+        "Пришлите исправленный текст целиком.\n\nСейчас я услышал:\n" + (heard or "пусто")
+    )
+    await call.answer()
+
+
+@dp.callback_query(F.data.startswith("cl:"))
+async def pick_client(call: CallbackQuery):
+    if not is_admin(call.from_user.id if call.from_user else None):
+        return await call.answer("Нет доступа", show_alert=True)
+    _, draft_id, client_id = call.data.split(":")
+    payload = get_draft(draft_id)
+    if not payload:
+        return await call.answer("Черновик уже недействителен", show_alert=True)
+    client = next((item for item in list_clients() if str(item["id"]) == client_id), None)
+    if not client:
+        return await call.answer("Клиент не найден", show_alert=True)
+    payload["client_id"] = client["id"]
+    payload["client_name"] = client["name"]
+    payload["client_match"] = {"score": 1, "confident": True, "candidates": []}
+    save_draft(draft_id, payload)
+    await call.message.edit_text(format_draft(payload), reply_markup=draft_keyboard(draft_id, payload))
     await call.answer()
 
 

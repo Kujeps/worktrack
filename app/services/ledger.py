@@ -108,6 +108,50 @@ def upsert_client(name: str, contact: str = "", notes: str = "", client_id: int 
         return row(conn.execute("SELECT * FROM clients WHERE id = ?", (client_id,)))
 
 
+_TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh",
+    "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m", "н": "n", "о": "o",
+    "п": "p", "р": "r", "с": "s", "т": "t", "у": "u", "ф": "f", "х": "h", "ц": "ts",
+    "ч": "ch", "ш": "sh", "щ": "sch", "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu",
+    "я": "ya",
+}
+
+
+def _fold_name(value: str) -> str:
+    text = (value or "").lower().replace("ё", "е")
+    text = "".join(_TRANSLIT.get(ch, ch) for ch in text)
+    return "".join(ch for ch in text if ch.isalnum())
+
+
+def match_client(heard: str | None) -> dict:
+    from difflib import SequenceMatcher
+
+    heard = (heard or "").strip()
+    clients = list_clients()
+    if not heard or not clients:
+        return {"heard": heard, "client": None, "score": 0, "confident": False, "candidates": clients[:5]}
+    ranked = []
+    heard_fold = _fold_name(heard)
+    for client in clients:
+        name = client["name"]
+        score = max(
+            SequenceMatcher(None, heard.lower(), name.lower()).ratio(),
+            SequenceMatcher(None, heard_fold, _fold_name(name)).ratio(),
+        )
+        if heard_fold and heard_fold in _fold_name(name):
+            score = max(score, 0.86)
+        ranked.append((score, client))
+    ranked.sort(key=lambda item: item[0], reverse=True)
+    best_score, best = ranked[0]
+    return {
+        "heard": heard,
+        "client": best if best_score >= 0.78 else None,
+        "score": round(best_score, 3),
+        "confident": best_score >= 0.78,
+        "candidates": [item[1] for item in ranked[:5]],
+    }
+
+
 def find_or_create_client(name: str | None) -> dict | None:
     if not name or not str(name).strip():
         return None
@@ -508,8 +552,14 @@ def dashboard() -> dict:
 def apply_ai_draft(payload: dict) -> dict:
     created = {"payments": [], "orders": [], "expenses": [], "progress": [], "clients": []}
     client = None
-    if payload.get("client_name"):
+    if payload.get("client_id"):
+        with db() as conn:
+            client = row(conn.execute("SELECT * FROM clients WHERE id = ?", (int(payload["client_id"]),)))
+    elif payload.get("client_name") and (
+        not list_clients() or (payload.get("client_match") or {}).get("confident")
+    ):
         client = find_or_create_client(payload["client_name"])
+    if client:
         created["clients"].append(client)
     payment = payload.get("payment")
     order = payload.get("order")

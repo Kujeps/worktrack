@@ -242,6 +242,12 @@ def save_draft(draft_id: str, payload: dict) -> None:
         )
 
 
+def get_draft(draft_id: str) -> dict | None:
+    with db() as conn:
+        item = row(conn.execute("SELECT payload FROM ai_drafts WHERE id = ?", (draft_id,)))
+        return json.loads(item["payload"]) if item else None
+
+
 def pop_draft(draft_id: str) -> dict | None:
     with db() as conn:
         item = row(conn.execute("SELECT payload FROM ai_drafts WHERE id = ?", (draft_id,)))
